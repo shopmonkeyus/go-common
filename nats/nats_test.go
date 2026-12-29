@@ -323,9 +323,12 @@ func TestQueueConsumerLeadershipChange(t *testing.T) {
 	}
 
 	sub.Close()
+	var refetched bool
 	for _, entry := range log.Logs {
 		assert.NotEqual(t, "ERROR", entry.Severity, entry.Message)
+		refetched = refetched || entry.Message == "consumer leadership changed, refetching"
 	}
+	assert.True(t, refetched, "leadership change was not handled")
 }
 
 func TestEphemeralConsumer(t *testing.T) {
