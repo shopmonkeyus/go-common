@@ -180,6 +180,11 @@ func (s *subscriber) run() {
 				time.Sleep(time.Microsecond * 10)
 				continue
 			}
+			// the new consumer leader cancelled our pending pull, the subscription is still valid
+			if errors.Is(err, nats.ErrConsumerLeadershipChanged) {
+				s.logger.Debug("consumer leadership changed, refetching")
+				continue
+			}
 			fatalNatsErrors := []error{
 				nats.ErrConnectionClosed,
 				nats.ErrDisconnected,
