@@ -274,6 +274,63 @@ func TestQueueConsumerLoadBalanced(t *testing.T) {
 	server.Shutdown()
 }
 
+func TestQueueConsumerLeadershipChange(t *testing.T) {
+	server := RunTestServer(true)
+	defer server.Shutdown()
+	log := logger.NewTestLogger()
+	n, err := NewNats(log, "test", server.ClientURL(), nil)
+	assert.NoError(t, err, "failed to connect to nats")
+	defer n.Close()
+	js, err := n.JetStream()
+	assert.NoError(t, err, "failed to create jetstream")
+	queue := fmt.Sprintf("leader%v", time.Now().Unix())
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:     queue,
+		Subjects: []string{queue + ".>"},
+	})
+	assert.NoError(t, err, "failed to create stream")
+
+	// answer the first pull with the status a new consumer leader sends to pending pulls
+	injected := make(chan struct{})
+	var once sync.Once
+	_, err = n.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+queue+".leader", func(msg *nats.Msg) {
+		once.Do(func() {
+			msg.RespondMsg(&nats.Msg{Header: nats.Header{"Status": []string{"409"}, "Description": []string{"Leadership Change"}}})
+			close(injected)
+		})
+	})
+	assert.NoError(t, err)
+
+	received := make(chan struct{}, 1)
+	handler := func(ctx context.Context, buf []byte, msg *nats.Msg) error {
+		received <- struct{}{}
+		return msg.AckSync()
+	}
+	sub, err := NewQueueConsumer(log, js, queue, "leader", queue+".*", handler, WithQueueReplicas(1))
+	assert.NoError(t, err, "failed to create consumer")
+	select {
+	case <-injected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no pull request to answer with a leadership change")
+	}
+
+	_, err = js.Publish(queue+".test", []byte("hi"))
+	assert.NoError(t, err, "failed to publish")
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("message after leadership change not received")
+	}
+
+	sub.Close()
+	var refetched bool
+	for _, entry := range log.Logs {
+		assert.NotEqual(t, "ERROR", entry.Severity, entry.Message)
+		refetched = refetched || entry.Message == "consumer leadership changed, refetching"
+	}
+	assert.True(t, refetched, "leadership change was not handled")
+}
+
 func TestEphemeralConsumer(t *testing.T) {
 	server := RunTestServer(true)
 	defer server.Shutdown()
