@@ -127,8 +127,13 @@ func (s *subscriber) extender() {
 				if !s.disableLog {
 					s.logger.Debug("extending %s ack timeout (%s/%d) running %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, time.Since(*s.inflightStarted))
 				}
-				if err := s.inflight.InProgress(); err != nil && !errors.Is(err, nats.ErrMsgAlreadyAckd) {
-					s.logger.Error("error extending in progress %s (%s/%d): %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, err)
+				if err := s.inflight.InProgress(); err != nil {
+					if errors.Is(err, nats.ErrMsgAlreadyAckd) {
+						// this is expected for consumers that ack upon receipt
+						s.logger.Debug("not extending message, already ackd: %s (%s/%d)", s.inflight.Subject, s.inflightMsgid, s.inflightSeq)
+					} else {
+						s.logger.Error("error extending in progress %s (%s/%d): %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, err)
+					}
 				}
 			}
 			s.ackLock.Unlock()
