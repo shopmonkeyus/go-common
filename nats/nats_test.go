@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/shopmonkeyus/go-common/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack"
 )
 
@@ -439,6 +441,55 @@ func TestEphemeralConsumerAutoExtend(t *testing.T) {
 	sub1.Close()
 	n.Close()
 	server.Shutdown()
+}
+
+// errorCountLogger counts Error level calls and is safe to share across the subscriber goroutines
+type errorCountLogger struct {
+	*logger.TestLogger
+	errors atomic.Int32
+}
+
+func (l *errorCountLogger) WithPrefix(string) logger.Logger { return l }
+func (l *errorCountLogger) Trace(string, ...any)            {}
+func (l *errorCountLogger) Debug(string, ...any)            {}
+func (l *errorCountLogger) Info(string, ...any)             {}
+func (l *errorCountLogger) Warn(string, ...any)             {}
+func (l *errorCountLogger) Error(string, ...any)            { l.errors.Add(1) }
+
+func TestEphemeralConsumerAckBeforeExtend(t *testing.T) {
+	server := RunTestServer(true)
+	defer server.Shutdown()
+	log := &errorCountLogger{TestLogger: logger.NewTestLogger()}
+	queue := fmt.Sprintf("aackext%v", time.Now().Unix())
+	subject := queue + ".>"
+	n, err := NewNats(logger.NewConsoleLogger(), "test", server.ClientURL(), nil)
+	require.NoError(t, err, "failed to connect to nats")
+	js, err := n.JetStream()
+	require.NoError(t, err, "failed to create jetstream")
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:     queue,
+		Subjects: []string{subject},
+	})
+	require.NoError(t, err, "failed to create stream")
+	done := make(chan struct{})
+	handler := func(ctx context.Context, buf []byte, msg *nats.Msg) error {
+		assert.NoError(t, msg.AckSync())
+		time.Sleep(time.Second * 5) // keep running past the extender ticks
+		close(done)
+		return nil
+	}
+	sub, err := NewEphemeralConsumer(log, js, queue, subject, handler, WithEphemeralAckWait(time.Second*2))
+	require.NoError(t, err, "failed to create consumer")
+	_, err = js.Publish(queue+".test", []byte("test"))
+	require.NoError(t, err, "failed to publish")
+	select {
+	case <-done:
+	case <-time.After(time.Second * 10):
+		t.Fatal("timed out waiting for handler")
+	}
+	sub.Close()
+	assert.Zero(t, log.errors.Load(), "expected no error logs")
+	n.Close()
 }
 
 func TestExactlyOnceConsumerConfigChanged(t *testing.T) {

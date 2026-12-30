@@ -128,7 +128,12 @@ func (s *subscriber) extender() {
 					s.logger.Debug("extending %s ack timeout (%s/%d) running %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, time.Since(*s.inflightStarted))
 				}
 				if err := s.inflight.InProgress(); err != nil {
-					s.logger.Error("error extending in progress %s (%s/%d): %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, err)
+					if errors.Is(err, nats.ErrMsgAlreadyAckd) {
+						// this is expected for consumers that ack upon receipt
+						s.logger.Debug("not extending message, already ackd: %s (%s/%d)", s.inflight.Subject, s.inflightMsgid, s.inflightSeq)
+					} else {
+						s.logger.Error("error extending in progress %s (%s/%d): %v", s.inflight.Subject, s.inflightMsgid, s.inflightSeq, err)
+					}
 				}
 			}
 			s.ackLock.Unlock()
@@ -272,7 +277,7 @@ func (s *subscriber) run() {
 			s.ackLock.Unlock()
 
 			// now do cleanup
-			if err != nil && !strings.Contains(err.Error(), "message was already acknowledged") {
+			if err != nil && !errors.Is(err, nats.ErrMsgAlreadyAckd) {
 				if errors.Is(err, context.Canceled) {
 					s.logger.Warn("nack %s [canceled]", sharedLogData)
 					msg.Nak()
