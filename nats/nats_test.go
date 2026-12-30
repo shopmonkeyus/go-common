@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/shopmonkeyus/go-common/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack"
 )
 
@@ -462,14 +463,14 @@ func TestEphemeralConsumerAckBeforeExtend(t *testing.T) {
 	queue := fmt.Sprintf("aackext%v", time.Now().Unix())
 	subject := queue + ".>"
 	n, err := NewNats(logger.NewConsoleLogger(), "test", server.ClientURL(), nil)
-	assert.NoError(t, err, "failed to connect to nats")
+	require.NoError(t, err, "failed to connect to nats")
 	js, err := n.JetStream()
-	assert.NoError(t, err, "failed to create jetstream")
+	require.NoError(t, err, "failed to create jetstream")
 	_, err = js.AddStream(&nats.StreamConfig{
 		Name:     queue,
 		Subjects: []string{subject},
 	})
-	assert.NoError(t, err, "failed to create stream")
+	require.NoError(t, err, "failed to create stream")
 	done := make(chan struct{})
 	handler := func(ctx context.Context, buf []byte, msg *nats.Msg) error {
 		assert.NoError(t, msg.AckSync())
@@ -478,10 +479,14 @@ func TestEphemeralConsumerAckBeforeExtend(t *testing.T) {
 		return nil
 	}
 	sub, err := NewEphemeralConsumer(log, js, queue, subject, handler, WithEphemeralAckWait(time.Second*2))
-	assert.NoError(t, err, "failed to create consumer")
+	require.NoError(t, err, "failed to create consumer")
 	_, err = js.Publish(queue+".test", []byte("test"))
-	assert.NoError(t, err, "failed to publish")
-	<-done
+	require.NoError(t, err, "failed to publish")
+	select {
+	case <-done:
+	case <-time.After(time.Second * 10):
+		t.Fatal("timed out waiting for handler")
+	}
 	sub.Close()
 	assert.Zero(t, log.errors.Load(), "expected no error logs")
 	n.Close()
